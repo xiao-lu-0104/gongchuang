@@ -34,6 +34,9 @@
 /* Private variables ---------------------------------------------------------*/
 static UART_HandleTypeDef *s_uart = NULL;
 
+/* Optional RX trace hook, NULL = disabled. */
+void (*PN532_TraceRx)(uint8_t byte) = NULL;
+
 /* Private functions ---------------------------------------------------------*/
 
 /**
@@ -72,6 +75,10 @@ static uint8_t pn532_uart_read(uint8_t *c, uint32_t timeout_ms)
     if (HAL_UART_Receive(s_uart, c, 1u, timeout_ms) != HAL_OK)
     {
         return PN532_ERR_TIMEOUT;
+    }
+    if (PN532_TraceRx != NULL)
+    {
+        PN532_TraceRx(*c);
     }
     return PN532_OK;
 }

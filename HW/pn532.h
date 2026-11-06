@@ -121,6 +121,12 @@ uint8_t PN532_InDataExchange(uint8_t target, const uint8_t *tx, uint8_t txLen,
 uint8_t PN532_ExtractText(const uint8_t *src, uint8_t srcLen,
                           char *out, uint8_t outMax);
 
+/**
+  * @brief  Optional debug hook, called once for every byte received from the
+  *         module. Leave NULL in normal use.
+  */
+extern void (*PN532_TraceRx)(uint8_t byte);
+
 #ifdef __cplusplus
 }
 #endif

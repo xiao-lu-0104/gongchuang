@@ -28,4 +28,9 @@ gongchuang\main.o: C:/Users/Laurence/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.
 gongchuang\main.o: C:/Users/Laurence/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.3/Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_flash_ramfunc.h
 gongchuang\main.o: C:/Users/Laurence/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.3/Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_pwr.h
 gongchuang\main.o: C:/Users/Laurence/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.3/Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_pwr_ex.h
+gongchuang\main.o: C:/Users/Laurence/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.3/Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_uart.h
+gongchuang\main.o: ../Core/Inc/usart.h
 gongchuang\main.o: ../Core/Inc/gpio.h
+gongchuang\main.o: ../HW/pn532.h
+gongchuang\main.o: ../HW/dbg.h
+gongchuang\main.o: D:\Keil5\Core\ARM\ARMCC\Bin\..\include\string.h

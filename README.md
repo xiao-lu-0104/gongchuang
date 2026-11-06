@@ -36,9 +36,9 @@ I2C 是 `ON/OFF`，SPI 是 `OFF/OFF`。
 gongchuang/
 ├── gongchuang.ioc          CubeMX 工程文件（引脚/时钟配置的唯一来源）
 ├── Core/                   CubeMX 生成：main.c / gpio.c / usart.c / 中断等
-├── HW/                     ★ 手写驱动，CubeMX 重新生成时不会被覆盖
-│   ├── Inc/pn532.h
-│   └── Src/pn532.c
+├── HW/                     ★ 手写代码，CubeMX 重新生成时不会被覆盖
+│   ├── pn532.c / pn532.h   PN532 HSU 驱动
+│   └── dbg.c / dbg.h       串口调试打印（USART2）
 ├── MDK-ARM/                Keil MDK 工程（gongchuang.uvprojx）
 ├── EWARM/                  IAR 工程（未使用）
 └── 资料/                   PN532 数据手册、PC 端测试软件、CH340 驱动
@@ -54,8 +54,8 @@ gongchuang/
 2. `Options for Target → Debug` 选择 **CMSIS-DAP Debugger**（PWLink）
 3. F7 编译，F8 下载
 
-新增 `HW/Src/*.c` 时，需要手动把它加到工程里（`Application/User/Core` 组）；
-`HW/Inc` 已经在 Include Paths 中。
+新增 `HW/*.c` 时，需要手动把它加到工程里（`Application/User/Core` 组）；
+`../HW` 已经在 Include Paths 中。
 
 ## 5. 工作流程
 
@@ -109,12 +109,45 @@ static void App_OnCard(const PN532_Target *t, const char *text, uint8_t textLen)
 
 ## 8. 调试手段
 
-- **先单独测模块**：用 CH340G 把 PN532 接到电脑，修改
-  `资料/PN532测试软件/PN532测试软件/test.bat` 里的 `COM7` 为自己的端口，
-  跑 `nfc-list` 能列出卡再接到 MCU 上，可排除拨码/接线/供电问题。
-- **Keil 在线调试**：Watch 窗口加 `g_cardText`、`g_cardUid`、`g_cardTextLen`，
-  放卡即可看到读到的内容。
-- USART1 被 PN532 占用，工程里**没有 printf 调试口**。
+### 8.1 串口调试口（USART2：PA2 = TX，PA3 = RX，115200 8N1）
+
+`HW/dbg.c` 提供三个接口，不依赖 `printf` 重定向，也不需要勾 MicroLIB
+（Keil 默认库的 `printf` 走 semihosting，没接调试器时会直接卡死）：
+
+```c
+Dbg_Init(&huart2);
+Dbg_Printf("[CARD] UID=%02X len=%u\r\n", uid[0], len);
+Dbg_Hex(buf, 16);          /* B5 E7 B6 AF ... */
+```
+
+上电后的典型日志：
+
+```text
+=== gongchuang card reader ===
+[BOOT] built Nov  6 2026 21:03:11
+[PN532] firmware=0x32010607, SAMConfiguration OK
+
+[CARD] UID=B9 44 3A E6  (4 byte) ATQA=0004 SAK=08
+[MFC ] blk01: 00 00 00 ...  len=0
+[MFC ] blk04: B5 E7 B6 AF B3 B5 41 30 33 ...  len=9
+[TEXT] len=9 str=...
+[CARD] removed
+```
+
+- `CARD_DUMP_BLOCKS`（`main.c`）置 0 可关闭逐块打印
+- `DBG_ENABLE`（`HW/dbg.h`）置 0 可把全部调试代码编译掉
+- 电脑端用 CH340G 接 **PA2→RXD、PA3→TXD、GND**，串口助手 115200；
+  要看中文记得把终端编码切到 GB2312
+
+### 8.2 先单独验证模块
+
+用 CH340G 把 PN532 接到电脑，修改
+`资料/PN532测试软件/PN532测试软件/test.bat` 里的 `COM7` 为自己的端口，
+跑 `nfc-list` 能列出卡再接到 MCU 上，可排除拨码/接线/供电问题。
+
+### 8.3 Keil 在线调试
+
+Watch 窗口加 `g_cardText`、`g_cardUid`、`g_cardTextLen`，放卡即可看到读到的内容。
 
 ## 9. 常见问题
 

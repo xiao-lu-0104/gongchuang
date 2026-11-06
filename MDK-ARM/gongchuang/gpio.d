@@ -29,3 +29,4 @@ gongchuang\gpio.o: C:/Users/Laurence/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.
 gongchuang\gpio.o: C:/Users/Laurence/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.3/Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_flash_ramfunc.h
 gongchuang\gpio.o: C:/Users/Laurence/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.3/Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_pwr.h
 gongchuang\gpio.o: C:/Users/Laurence/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.3/Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_pwr_ex.h
+gongchuang\gpio.o: C:/Users/Laurence/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.3/Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_uart.h

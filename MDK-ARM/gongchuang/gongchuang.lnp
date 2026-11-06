@@ -2,8 +2,10 @@
 "gongchuang\startup_stm32f401xc.o"
 "gongchuang\main.o"
 "gongchuang\gpio.o"
+"gongchuang\usart.o"
 "gongchuang\stm32f4xx_it.o"
 "gongchuang\stm32f4xx_hal_msp.o"
+"gongchuang\stm32f4xx_hal_uart.o"
 "gongchuang\stm32f4xx_hal_rcc.o"
 "gongchuang\stm32f4xx_hal_rcc_ex.o"
 "gongchuang\stm32f4xx_hal_flash.o"
@@ -18,6 +20,8 @@
 "gongchuang\stm32f4xx_hal.o"
 "gongchuang\stm32f4xx_hal_exti.o"
 "gongchuang\system_stm32f4xx.o"
+"gongchuang\pn532_1.o"
+"gongchuang\dbg.o"
 --strict --scatter "gongchuang\gongchuang.sct"
 --summary_stderr --info summarysizes --map --load_addr_map_info --xref --callgraph --symbols
 --info sizes --info totals --info unused --info veneers

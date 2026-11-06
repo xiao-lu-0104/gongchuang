@@ -24,6 +24,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "pn532.h"
+#include "dbg.h"
 #include <string.h>
 /* USER CODE END Includes */
 
@@ -53,6 +54,12 @@
 #define CARD_POLL_TIMEOUT_MS    300u   /* keep > PN532 internal scan time */
 #define CARD_MISS_LIMIT         3u
 #define PN532_RETRY_MS          500u
+
+/* 1 = dump every readable block to the debug UART, 0 = stay silent */
+#define CARD_DUMP_BLOCKS        1
+
+/* 1 = print every byte received from the PN532 (debug only) */
+#define PN532_TRACE_RX          1
 
 /* USER CODE END PD */
 
@@ -85,6 +92,16 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+#if PN532_TRACE_RX
+/**
+  * @brief  Print every byte coming back from the PN532 (raw hex).
+  */
+static void Pn532_RxTrace(uint8_t c)
+{
+  Dbg_Printf("%02X ", c);
+}
+#endif
 
 /**
   * @brief  Format a UID as upper case hex text (fallback "card number").
@@ -147,6 +164,11 @@ static uint8_t Card_ReadClassic(uint8_t target, const uint8_t *uid, uint8_t uidL
     }
 
     len = PN532_ExtractText(buf, 16u, tmp, (uint8_t)sizeof(tmp));
+#if CARD_DUMP_BLOCKS
+    Dbg_Printf("[MFC ] blk%02u: ", block);
+    Dbg_Hex(buf, 16u);
+    Dbg_Printf("  len=%u\r\n", len);
+#endif
     if (len > best)
     {
       best = len;
@@ -182,6 +204,11 @@ static uint8_t Card_ReadUltralight(uint8_t target, char *text, uint8_t textMax)
       break;
     }
     len = PN532_ExtractText(buf, 16u, tmp, (uint8_t)sizeof(tmp));
+#if CARD_DUMP_BLOCKS
+    Dbg_Printf("[UL  ] pg%02u: ", page);
+    Dbg_Hex(buf, 16u);
+    Dbg_Printf("  len=%u\r\n", len);
+#endif
     if (len > best)
     {
       best = len;
@@ -220,6 +247,11 @@ static void Card_Handle(const PN532_Target *t)
   g_cardUidLen = t->uidLen;
   g_cardText[0] = '\0';
 
+  Dbg_Printf("\r\n[CARD] UID=");
+  Dbg_Hex(t->uid, t->uidLen);
+  Dbg_Printf(" (%u byte) ATQA=%02X%02X SAK=%02X\r\n",
+             t->uidLen, t->sensRes[0], t->sensRes[1], t->selRes);
+
   if (t->uidLen == 4u)                  /* MIFARE Classic 1K / 4K        */
   {
     len = Card_ReadClassic(t->target, t->uid, t->uidLen, g_cardText, CARD_TEXT_MAX);
@@ -231,10 +263,15 @@ static void Card_Handle(const PN532_Target *t)
 
   if (len == 0u)                        /* nothing readable: use the UID */
   {
+    Dbg_Write("[TEXT] no readable text on card, fallback to UID\r\n");
     Card_UidToText(t->uid, t->uidLen, g_cardText, CARD_TEXT_MAX);
     len = (uint8_t)strlen(g_cardText);
   }
   g_cardTextLen = len;
+
+  Dbg_Printf("[TEXT] len=%u hex=", g_cardTextLen);
+  Dbg_Hex((const uint8_t *)g_cardText, g_cardTextLen);
+  Dbg_Printf("\r\n[TEXT] str=%s\r\n", g_cardText);
 
   App_OnCard(t, g_cardText, g_cardTextLen);
 }
@@ -245,6 +282,7 @@ static void Card_Handle(const PN532_Target *t)
 static void Card_Task(void)
 {
   static uint32_t lastTryTick = 0u;
+  static uint16_t retryCount = 0u;
   PN532_Target t;
   uint8_t r;
 
@@ -262,6 +300,16 @@ static void Card_Task(void)
         (PN532_SAMConfiguration() == PN532_OK))
     {
       g_pn532Ready = 1u;                /* PN532 alive and in reader mode  */
+      retryCount   = 0u;
+      Dbg_Printf("[PN532] firmware=0x%08X, SAMConfiguration OK\r\n", (unsigned)ver);
+    }
+    else
+    {
+      retryCount++;
+      if ((retryCount == 1u) || ((retryCount % 5u) == 0u))
+      {
+        Dbg_Printf("\r\n[PN532] no answer on USART1, attempt %u\r\n", retryCount);
+      }
     }
     return;
   }
@@ -289,6 +337,7 @@ static void Card_Task(void)
     {
       g_cardOn     = 0u;
       g_lastUidLen = 0u;
+      Dbg_Write("[CARD] removed\r\n");
     }
   }
   else                                  /* communication lost: re-init     */
@@ -296,6 +345,7 @@ static void Card_Task(void)
     g_pn532Ready = 0u;
     g_cardOn     = 0u;
     g_lastUidLen = 0u;
+    Dbg_Write("[PN532] communication lost, re-initialising\r\n");
     (void)PN532_Init(&huart1);          /* drop stale bytes in the UART    */
   }
 }
@@ -332,7 +382,17 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_USART1_UART_Init();
+  MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
+  Dbg_Init(&huart2);          /* debug console on USART2 (PA2/PA3, 115200) */
+  Dbg_Printf("\r\n=== gongchuang card reader ===\r\n");
+  Dbg_Printf("[BOOT] built %s %s\r\n", __DATE__, __TIME__);
+
+#if PN532_TRACE_RX
+  PN532_TraceRx = Pn532_RxTrace;
+  Dbg_Write("[DBG] PN532 RX trace on - any byte from USART1 is shown below\r\n");
+#endif
+
   PN532_Init(&huart1);        /* PN532 HSU is connected to USART1 (115200) */
   /* USER CODE END 2 */
 
