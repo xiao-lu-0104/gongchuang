@@ -25,6 +25,7 @@
 /* USER CODE BEGIN Includes */
 #include "pn532.h"
 #include "dbg.h"
+#include "i2c_soft.h"
 #include <string.h>
 /* USER CODE END Includes */
 
@@ -51,7 +52,9 @@
 
 /* --- timing / buffers ----------------------------------------------------- */
 #define CARD_TEXT_MAX           40u
-#define CARD_POLL_TIMEOUT_MS    300u   /* keep > PN532 internal scan time */
+/* The PN532 needs up to ~1 s to finish its own scan cycle and answer
+   "no card"; a shorter timeout shows up as "communication lost". */
+#define CARD_POLL_TIMEOUT_MS    1200u
 #define CARD_MISS_LIMIT         3u
 #define PN532_RETRY_MS          500u
 
@@ -59,7 +62,36 @@
 #define CARD_DUMP_BLOCKS        1
 
 /* 1 = print every byte received from the PN532 (debug only) */
-#define PN532_TRACE_RX          1
+#define PN532_TRACE_RX          0
+
+/* 1 = at boot, send a few single bytes on USART1 and read them back.
+   Only meaningful when PA9 and PA10 are shorted together (PN532 unplugged).
+   Set to 0 again once the wiring is verified.                        */
+#define UART1_LOOPBACK_SELFTEST 0
+
+/* 1 = at boot, probe PA9/PA10 with internal pull-up / pull-down to see
+   whether something external (the PN532) is really driving the lines. */
+#define WIRE_PROBE_TEST         0
+
+/* ---- which UART does what ------------------------------------------------ */
+/* Swap the two lines below to exchange the debug console and the PN532.     */
+#define DBG_UART                huart1     /* USART1: PA9 = TX, PA10 = RX */
+#define PN532_UART              huart2     /* USART2: PA2 = TX, PA3  = RX */
+
+/* Some PN532 carrier boards put a 5 V level shifter in front of the module.
+   In that case a 3.3 V TX from the MCU is not enough and the module never
+   sees a single byte.  With this set to 1 the MCU TX pin is switched to
+   open-drain, so the board's own pull-up produces a real 5 V high level
+   (no extra parts needed).  Set to 0 for a plain 3.3 V board.           */
+#define PN532_TX_OPEN_DRAIN     0
+
+/* 1 = try common baud rates while the reader does not answer (a previous
+   tool may have changed the HSU speed).  The baud that works is kept. */
+#define PN532_BAUD_SCAN         0
+
+/* 1 = skip the whole driver: send the raw GetFirmwareVersion frame on the
+   reader UART every 300 ms and print every byte that comes back. */
+#define RAW_UART_TEST           0
 
 /* USER CODE END PD */
 
@@ -93,6 +125,58 @@ void SystemClock_Config(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+#if WIRE_PROBE_TEST
+/**
+  * @brief  Is something really connected to PA9 / PA10?
+  *         With an internal pull-down, a floating pin reads 0; a pin driven
+  *         high by the PN532 reads 1.
+  */static void Wire_ProbeTest(void)
+{
+  GPIO_InitTypeDef gpio = {0};
+  uint8_t pa9, pa10;
+
+  HAL_UART_DeInit(&huart1);             /* release PA9 / PA10 */
+
+  gpio.Pin   = GPIO_PIN_9 | GPIO_PIN_10;
+  gpio.Mode  = GPIO_MODE_INPUT;
+  gpio.Pull  = GPIO_PULLDOWN;
+  gpio.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOA, &gpio);
+  HAL_Delay(2u);
+  pa9  = (uint8_t)HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9);
+  pa10 = (uint8_t)HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10);
+  Dbg_Printf("[WIRE] pull-down: PA9=%u  PA10=%u\r\n", pa9, pa10);
+
+  gpio.Pull = GPIO_PULLUP;
+  HAL_GPIO_Init(GPIOA, &gpio);
+  HAL_Delay(2u);
+  pa9  = (uint8_t)HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9);
+  pa10 = (uint8_t)HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10);
+  Dbg_Printf("[WIRE] pull-up  : PA9=%u  PA10=%u\r\n", pa9, pa10);
+
+  MX_USART1_UART_Init();                /* back to UART mode */
+}
+#endif
+
+#if PN532_TX_OPEN_DRAIN
+/**
+  * @brief  Drive the reader UART TX pin open-drain, so that the 5 V pull-up
+  *         on the PN532 carrier board produces a proper 5 V logic high.
+  *         PA2 is 5 V tolerant, the low level is still driven by the MCU.
+  */
+static void Pn532_TxOpenDrain(void)
+{
+  GPIO_InitTypeDef gpio = {0};
+
+  gpio.Pin       = GPIO_PIN_2;              /* USART2_TX */
+  gpio.Mode      = GPIO_MODE_AF_OD;
+  gpio.Pull      = GPIO_NOPULL;
+  gpio.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
+  gpio.Alternate = GPIO_AF7_USART2;
+  HAL_GPIO_Init(GPIOA, &gpio);
+}
+#endif
+
 #if PN532_TRACE_RX
 /**
   * @brief  Print every byte coming back from the PN532 (raw hex).
@@ -100,6 +184,43 @@ void SystemClock_Config(void);
 static void Pn532_RxTrace(uint8_t c)
 {
   Dbg_Printf("%02X ", c);
+}
+#endif
+
+#if UART1_LOOPBACK_SELFTEST
+/**
+  * @brief  Send single bytes on USART1 and read them back.
+  *         Passes only when PA9 and PA10 are connected together.
+  */static void Uart1_LoopbackTest(void)
+{
+  static const uint8_t pattern[4] = { 0x55u, 0xAAu, 0x5Au, 0xA5u };
+  uint8_t i;
+  uint8_t rx;
+
+  Dbg_Write("[LOOP] USART1 PA9-PA10 self test:\r\n");
+
+  for (i = 0u; i < 4u; i++)
+  {
+    (void)HAL_UART_Transmit(&huart1, (uint8_t *)&pattern[i], 1u, 10u);
+    if (HAL_UART_Receive(&huart1, &rx, 1u, 5u) == HAL_OK)
+    {
+      Dbg_Printf("[LOOP] tx=%02X rx=%02X  %s\r\n", pattern[i], rx,
+                 (rx == pattern[i]) ? "OK" : "MISMATCH");
+    }
+    else
+    {
+      Dbg_Printf("[LOOP] tx=%02X rx=TIMEOUT\r\n", pattern[i]);
+    }
+  }
+
+  /* drop error flags and any leftover byte */
+  __HAL_UART_CLEAR_OREFLAG(&huart1);
+  __HAL_UART_CLEAR_FEFLAG(&huart1);
+  __HAL_UART_CLEAR_NEFLAG(&huart1);
+  while (HAL_UART_Receive(&huart1, &rx, 1u, 1u) == HAL_OK)
+  {
+    /* flush */
+  }
 }
 #endif
 
@@ -144,6 +265,8 @@ static uint8_t Card_ReadClassic(uint8_t target, const uint8_t *uid, uint8_t uidL
   uint8_t buf[16];
   char    tmp[CARD_TEXT_MAX];
   uint8_t best = 0u;
+  uint8_t okCount = 0u;
+  uint8_t authFail = 0u;
 
   for (block = CARD_MFC_FIRST_BLOCK; block <= CARD_MFC_LAST_BLOCK; block++)
   {
@@ -156,12 +279,14 @@ static uint8_t Card_ReadClassic(uint8_t target, const uint8_t *uid, uint8_t uidL
     /* a sector can only be read after a successful authentication */
     if (PN532_MifareAuth(target, block, 0u, key, uid, uidLen) != PN532_OK)
     {
+      authFail++;
       continue;
     }
     if (PN532_MifareRead(target, block, buf) != PN532_OK)
     {
       continue;
     }
+    okCount++;
 
     len = PN532_ExtractText(buf, 16u, tmp, (uint8_t)sizeof(tmp));
 #if CARD_DUMP_BLOCKS
@@ -180,6 +305,13 @@ static uint8_t Card_ReadClassic(uint8_t target, const uint8_t *uid, uint8_t uidL
       text[best] = '\0';
     }
   }
+#if CARD_DUMP_BLOCKS
+  if (okCount == 0u)
+  {
+    Dbg_Printf("[MFC ] no block readable, %u auth failed - wrong KeyA?\r\n",
+               authFail);
+  }
+#endif
   return best;
 }
 
@@ -277,12 +409,27 @@ static void Card_Handle(const PN532_Target *t)
 }
 
 /**
+  * @brief  No card in the field: reset the "already reported" state once
+  *         the card has been away for a few consecutive polls.
+  */
+static void Card_OnMissing(void)
+{
+  if ((g_cardOn != 0u) && (++g_missCount >= CARD_MISS_LIMIT))
+  {
+    g_cardOn     = 0u;
+    g_lastUidLen = 0u;
+    Dbg_Write("[CARD] removed\r\n");
+  }
+}
+
+/**
   * @brief  Polling task: must be called continuously from the main loop.
   */
 static void Card_Task(void)
 {
   static uint32_t lastTryTick = 0u;
   static uint16_t retryCount = 0u;
+  static uint8_t  commErrors = 0u;
   PN532_Target t;
   uint8_t r;
 
@@ -296,19 +443,36 @@ static void Card_Task(void)
     }
     lastTryTick = HAL_GetTick();
 
+#if PN532_BAUD_SCAN
+    {
+      static const uint32_t bauds[] = { 115200u, 9600u, 19200u, 38400u,
+                                        57600u, 230400u, 460800u };
+      uint32_t b = bauds[retryCount % (uint32_t)(sizeof(bauds) / sizeof(bauds[0]))];
+
+      if (PN532_UART.Init.BaudRate != b)
+      {
+        PN532_UART.Init.BaudRate = b;
+        (void)HAL_UART_Init(&PN532_UART);
+        (void)PN532_Init(&PN532_UART);
+        Dbg_Printf("\r\n[PN532] probing %u baud\r\n", (unsigned)b);
+      }
+    }
+#endif
+
     if ((PN532_GetFirmwareVersion(&ver) == PN532_OK) &&
         (PN532_SAMConfiguration() == PN532_OK))
     {
       g_pn532Ready = 1u;                /* PN532 alive and in reader mode  */
       retryCount   = 0u;
-      Dbg_Printf("[PN532] firmware=0x%08X, SAMConfiguration OK\r\n", (unsigned)ver);
+      Dbg_Printf("[PN532] firmware=0x%08X at %u baud, SAMConfiguration OK\r\n",
+                 (unsigned)ver, (unsigned)PN532_UART.Init.BaudRate);
     }
     else
     {
       retryCount++;
       if ((retryCount == 1u) || ((retryCount % 5u) == 0u))
       {
-        Dbg_Printf("\r\n[PN532] no answer on USART1, attempt %u\r\n", retryCount);
+        Dbg_Printf("\r\n[PN532] no answer from the reader, attempt %u\r\n", retryCount);
       }
     }
     return;
@@ -319,6 +483,7 @@ static void Card_Task(void)
   if (r == PN532_OK)
   {
     g_missCount = 0u;
+    commErrors  = 0u;
 
     /* report a card only once, until it leaves the field */
     if ((g_cardOn == 0u) || (g_lastUidLen != t.uidLen) ||
@@ -333,20 +498,32 @@ static void Card_Task(void)
   }
   else if (r == PN532_NO_CARD)
   {
-    if ((g_cardOn != 0u) && (++g_missCount >= CARD_MISS_LIMIT))
-    {
-      g_cardOn     = 0u;
-      g_lastUidLen = 0u;
-      Dbg_Write("[CARD] removed\r\n");
-    }
+    commErrors = 0u;
+    Card_OnMissing();
   }
-  else                                  /* communication lost: re-init     */
+  else                                  /* poll failed                     */
   {
-    g_pn532Ready = 0u;
-    g_cardOn     = 0u;
-    g_lastUidLen = 0u;
-    Dbg_Write("[PN532] communication lost, re-initialising\r\n");
-    (void)PN532_Init(&huart1);          /* drop stale bytes in the UART    */
+#if PN532_USE_I2C
+    /* If the module still answers its I2C address it is alive, the failure
+       is just "the card left the field in the middle of a transaction".
+       Treat it exactly like "no card" instead of a lost module.        */
+    if (I2C_Probe(PN532_I2C_ADDR) != 0u)
+    {
+      commErrors = 0u;
+      Card_OnMissing();
+      return;
+    }
+#endif
+    /* module really keeps quiet: give up after several attempts */
+    if (++commErrors >= 5u)
+    {
+      commErrors   = 0u;
+      g_pn532Ready = 0u;
+      /* keep g_cardOn / g_lastUid so a re-init does not report the same
+         card a second time                                             */
+      Dbg_Write("[PN532] communication lost, re-initialising\r\n");
+      (void)PN532_Init(&PN532_UART);    /* drop stale bytes in the bus     */
+    }
   }
 }
 
@@ -384,16 +561,63 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
-  Dbg_Init(&huart2);          /* debug console on USART2 (PA2/PA3, 115200) */
+  Dbg_Init(&DBG_UART);        /* debug console, 115200 8N1 */
   Dbg_Printf("\r\n=== gongchuang card reader ===\r\n");
   Dbg_Printf("[BOOT] built %s %s\r\n", __DATE__, __TIME__);
 
 #if PN532_TRACE_RX
   PN532_TraceRx = Pn532_RxTrace;
-  Dbg_Write("[DBG] PN532 RX trace on - any byte from USART1 is shown below\r\n");
+  Dbg_Write("[DBG] PN532 RX trace on - any byte from the reader is shown below\r\n");
 #endif
 
-  PN532_Init(&huart1);        /* PN532 HSU is connected to USART1 (115200) */
+#if UART1_LOOPBACK_SELFTEST
+  PN532_TraceRx = NULL;                 /* keep the loopback log readable */
+  Uart1_LoopbackTest();
+#if PN532_TRACE_RX
+  PN532_TraceRx = Pn532_RxTrace;
+#endif
+#endif
+
+#if WIRE_PROBE_TEST
+  Wire_ProbeTest();
+#endif
+
+#if RAW_UART_TEST
+  {
+    /* 00 00 FF 02 FE D4 02 2A 00 : GetFirmwareVersion, hand written */
+    static const uint8_t rawCmd[9] = { 0x00u, 0x00u, 0xFFu, 0x02u, 0xFEu,
+                                       0xD4u, 0x02u, 0x2Au, 0x00u };
+    uint8_t  rx;
+    uint32_t lastSend = 0u;
+
+    Dbg_Write("[RAW] bare UART test, sending 00 00 FF 02 FE D4 02 2A 00\r\n");
+    for (;;)
+    {
+      if ((uint32_t)(HAL_GetTick() - lastSend) >= 300u)
+      {
+        lastSend = HAL_GetTick();
+        (void)HAL_UART_Transmit(&PN532_UART, (uint8_t *)rawCmd, 9u, 50u);
+        Dbg_Write("[RAW] tx ... \r\n");
+      }
+      if (HAL_UART_Receive(&PN532_UART, &rx, 1u, 20u) == HAL_OK)
+      {
+        Dbg_Printf("%02X ", rx);
+      }
+    }
+  }
+#endif
+
+#if PN532_TX_OPEN_DRAIN
+  Pn532_TxOpenDrain();
+  Dbg_Write("[DBG] reader TX pin is open-drain (5V level from the board pull-up)\r\n");
+#endif
+
+  PN532_Init(&PN532_UART);    /* PN532 on the reader bus, 115200 8N1 */
+
+#if PN532_USE_I2C
+  Dbg_Printf("[PN532] I2C 0x%02X probe: %s\r\n", (unsigned)PN532_I2C_ADDR,
+             (I2C_Probe(PN532_I2C_ADDR) != 0u) ? "ACK" : "NO ACK");
+#endif
   /* USER CODE END 2 */
 
   /* Infinite loop */

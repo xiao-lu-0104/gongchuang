@@ -622,6 +622,11 @@
               <FilePath>..\HW\dbg.c</FilePath>
             </File>
             <File>
+              <FileName>i2c_soft.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HW\i2c_soft.c</FilePath>
+            </File>
+            <File>
               <FileName>pn532.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\HW\pn532.h</FilePath>

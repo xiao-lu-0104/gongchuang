@@ -30,6 +30,14 @@ extern "C" {
 #include <stdint.h>
 #include "main.h"
 
+/* Transport selection -------------------------------------------------------*/
+/* 1 = software I2C (SCL = PB8, SDA = PB9), 0 = HSU / UART.                  */
+#define PN532_USE_I2C       1
+#define PN532_I2C_ADDR      0x24u
+
+/* 1 = dump every I2C transaction to the debug UART */
+#define PN532_I2C_DEBUG     0
+
 /* Return codes --------------------------------------------------------------*/
 #define PN532_OK            0u   /* success                                   */
 #define PN532_ERR_TIMEOUT   1u   /* no answer from the module                 */

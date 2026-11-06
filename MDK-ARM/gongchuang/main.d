@@ -33,4 +33,5 @@ gongchuang\main.o: ../Core/Inc/usart.h
 gongchuang\main.o: ../Core/Inc/gpio.h
 gongchuang\main.o: ../HW/pn532.h
 gongchuang\main.o: ../HW/dbg.h
+gongchuang\main.o: ../HW/i2c_soft.h
 gongchuang\main.o: D:\Keil5\Core\ARM\ARMCC\Bin\..\include\string.h

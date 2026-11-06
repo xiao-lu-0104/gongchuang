@@ -31,3 +31,4 @@ gongchuang\pn532_1.o: C:/Users/Laurence/STM32Cube/Repository/STM32Cube_FW_F4_V1.
 gongchuang\pn532_1.o: C:/Users/Laurence/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.3/Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_pwr_ex.h
 gongchuang\pn532_1.o: C:/Users/Laurence/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.3/Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_uart.h
 gongchuang\pn532_1.o: D:\Keil5\Core\ARM\ARMCC\Bin\..\include\string.h
+gongchuang\pn532_1.o: ..\HW\i2c_soft.h

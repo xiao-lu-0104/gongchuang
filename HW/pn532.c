@@ -18,6 +18,19 @@
 #include "pn532.h"
 #include <string.h>
 
+#if PN532_USE_I2C
+#include "i2c_soft.h"
+#endif
+
+#if PN532_I2C_DEBUG
+#include "dbg.h"
+#define PN532_DBG(...)      Dbg_Printf(__VA_ARGS__)
+#define PN532_DBG_HEX(d, n) Dbg_Hex((d), (n))
+#else
+#define PN532_DBG(...)      ((void)0)
+#define PN532_DBG_HEX(d, n) ((void)0)
+#endif
+
 /* Private define ------------------------------------------------------------*/
 #define PN532_FRAME_MAX        64u
 
@@ -32,7 +45,9 @@
 #define PN532_TX_TIMEOUT_MS    100u   /* max time to push a frame out      */
 
 /* Private variables ---------------------------------------------------------*/
+#if !PN532_USE_I2C
 static UART_HandleTypeDef *s_uart = NULL;
+#endif
 
 /* Optional RX trace hook, NULL = disabled. */
 void (*PN532_TraceRx)(uint8_t byte) = NULL;
@@ -46,6 +61,105 @@ static uint32_t pn532_elapsed(uint32_t t0)
 {
     return (uint32_t)(HAL_GetTick() - t0);
 }
+
+#if PN532_USE_I2C
+/* ---- I2C transport ------------------------------------------------------ */
+/* An I2C read returns one status byte (0x01 = a frame is ready) followed by
+   the usual 00 00 FF ... frame.  Bytes are buffered so that the frame
+   parser above can stay completely unchanged.                            */
+static uint8_t s_rxbuf[PN532_FRAME_MAX + 8u];
+static uint8_t s_rxlen = 0u;
+static uint8_t s_rxpos = 0u;
+
+static uint8_t pn532_i2c_poll(uint32_t timeout_ms)
+{
+    uint8_t  raw[40];                   /* long reads are fragile at low speed */
+    uint8_t  status;
+    uint8_t  len;
+    uint16_t n;
+    uint16_t i;
+    uint32_t t0 = HAL_GetTick();
+
+    for (;;)
+    {
+        if ((I2C_Read(PN532_I2C_ADDR, &status, 1u) == 0u) && (status == 0x01u))
+        {
+            if (I2C_Read(PN532_I2C_ADDR, raw, (uint16_t)sizeof(raw)) == 0u)
+            {
+                PN532_DBG("[I2C] ready, raw: ");
+                PN532_DBG_HEX(raw, 16u);
+                PN532_DBG("\r\n");
+
+                for (i = 0u; (uint16_t)(i + 7u) < (uint16_t)sizeof(raw); i++)
+                {
+                    if ((raw[i] == 0x00u) && (raw[i + 1u] == 0x00u) && (raw[i + 2u] == 0xFFu))
+                    {
+                        len = raw[i + 3u];
+                        if (len == 0u)
+                        {
+                            /* leftover ACK frame from the previous command:
+                               ignore it and look for the real response.   */
+                            i = (uint16_t)(i + 5u);
+                            continue;
+                        }
+                        n = (uint16_t)((uint16_t)len + 7u);
+                        if ((uint16_t)(i + n) <= (uint16_t)sizeof(s_rxbuf))
+                        {
+                            memcpy(s_rxbuf, &raw[i], n);
+                            s_rxlen = (uint8_t)n;
+                            s_rxpos = 0u;
+                            return PN532_OK;
+                        }
+                    }
+                }
+            }
+        }
+        if ((uint32_t)(HAL_GetTick() - t0) >= timeout_ms)
+        {
+            return PN532_ERR_TIMEOUT;
+        }
+    }
+}
+
+static uint8_t pn532_uart_write(const uint8_t *data, uint16_t len)
+{
+    uint8_t r = 0xFFu;
+    uint8_t tries;
+
+    /* The PN532 NACKs data bytes while it is busy, so retry a few times. */
+    for (tries = 0u; tries < 3u; tries++)
+    {
+        r = I2C_Write(PN532_I2C_ADDR, data, len);
+        if (r == 0u)
+        {
+            break;
+        }
+        HAL_Delay(2u);
+    }
+
+    PN532_DBG("[I2C] tx %u bytes, nack=%u (0=ok, 255=addr)\r\n",
+              (unsigned)len, (unsigned)r);
+
+    return (r == 0u) ? PN532_OK : PN532_ERR_TIMEOUT;
+}
+
+static uint8_t pn532_uart_read(uint8_t *c, uint32_t timeout_ms)
+{
+    if (s_rxpos >= s_rxlen)
+    {
+        if (pn532_i2c_poll(timeout_ms) != PN532_OK)
+        {
+            return PN532_ERR_TIMEOUT;
+        }
+    }
+    *c = s_rxbuf[s_rxpos++];
+    if (PN532_TraceRx != NULL)
+    {
+        PN532_TraceRx(*c);
+    }
+    return PN532_OK;
+}
+#else  /* ---------------- HSU / UART transport ------------------------------ */
 
 /**
   * @brief  Send raw bytes to the module.
@@ -82,6 +196,7 @@ static uint8_t pn532_uart_read(uint8_t *c, uint32_t timeout_ms)
     }
     return PN532_OK;
 }
+#endif /* PN532_USE_I2C */
 
 /**
   * @brief  Build and transmit a command frame.
@@ -217,8 +332,9 @@ static uint8_t pn532_read_frame(uint8_t *body, uint8_t *bodyLen, uint32_t timeou
     return PN532_OK;
 }
 
+#if !PN532_USE_I2C
 /**
-  * @brief  Wait for the ACK frame that follows every command.
+  * @brief  Wait for the ACK frame that follows every command (HSU only).
   */
 static uint8_t pn532_wait_ack(uint32_t timeout_ms)
 {
@@ -246,6 +362,7 @@ static uint8_t pn532_wait_ack(uint32_t timeout_ms)
         return PN532_OK;              /* data frame first: rare, accept it */
     }
 }
+#endif /* !PN532_USE_I2C */
 
 /**
   * @brief  Send a command and wait for its response.
@@ -267,11 +384,13 @@ static uint8_t pn532_call(const uint8_t *cmd, uint8_t cmdLen,
     }
 
     t0 = HAL_GetTick();
+#if !PN532_USE_I2C
     r = pn532_wait_ack(timeout_ms);
     if (r != PN532_OK)
     {
         return r;
     }
+#endif
 
     for (;;)
     {
@@ -312,8 +431,18 @@ static uint8_t pn532_call(const uint8_t *cmd, uint8_t cmdLen,
 
 uint8_t PN532_Init(UART_HandleTypeDef *huart)
 {
-    uint8_t c;
-    uint8_t i;
+#if PN532_USE_I2C
+    (void)huart;
+    I2C_SoftInit();
+    s_rxlen = 0u;
+    s_rxpos = 0u;
+    return PN532_OK;
+#else
+    static const uint8_t wakeup[16] = { 0x55u, 0x55u, 0u, 0u, 0u, 0u, 0u, 0u,
+                                        0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+    uint8_t  c;
+    uint8_t  i;
+    uint32_t t0;
 
     if (huart == NULL)
     {
@@ -329,7 +458,31 @@ uint8_t PN532_Init(UART_HandleTypeDef *huart)
             break;
         }
     }
+
+    /* HSU wake-up sequence: 0x55 0x55 then 14 zero bytes.
+       Some PN532 firmwares stay in a low power state after power-up and
+       ignore commands until this pulse has been received.  It is harmless
+       when the chip is already awake.                                      */
+    (void)pn532_uart_write(wakeup, (uint16_t)sizeof(wakeup));
+
+    /* give the module time to come back */
+    t0 = HAL_GetTick();
+    while ((uint32_t)(HAL_GetTick() - t0) < 50u)
+    {
+        /* wait */
+    }
+
+    /* drop anything the wake-up may have produced */
+    for (i = 0u; i < 32u; i++)
+    {
+        if (pn532_uart_read(&c, 1u) != PN532_OK)
+        {
+            break;
+        }
+    }
+
     return PN532_OK;
+#endif /* PN532_USE_I2C */
 }
 
 uint8_t PN532_GetFirmwareVersion(uint32_t *version)
