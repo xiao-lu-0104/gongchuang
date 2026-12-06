@@ -1,0 +1,7 @@
+# Keil build output and local GUI state
+/JSMCV520_UART/MDK-ARM/build/
+/JSMCV520_UART/MDK-ARM/*.lst
+/JSMCV520_UART/MDK-ARM/*.uvguix.*
+
+# Word lock files
+/资料/~$*.docx
